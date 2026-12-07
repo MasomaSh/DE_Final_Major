@@ -1,3 +1,4 @@
+
 x-app: &app
   build: .
   restart: unless-stopped
@@ -12,9 +13,24 @@ x-app: &app
     EVENT_INTERVAL: ${EVENT_INTERVAL:-1}
 
 services:
+
+  # Initialize Kafka storage permissions
+  kafka-permissions:
+    image: apache/kafka:4.0.0
+    user: "0:0"
+    entrypoint: ["sh", "-c"]
+    command: ["chown -R 1000:1000 /tmp/kraft-combined-logs"]
+    volumes:
+      - kafka_data:/tmp/kraft-combined-logs
+    restart: "no"
+
+  # Kafka broker
   kafka:
     image: apache/kafka:4.0.0
     restart: unless-stopped
+    depends_on:
+      kafka-permissions:
+        condition: service_completed_successfully
     environment:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
@@ -40,6 +56,8 @@ services:
       timeout: 10s
       retries: 12
       start_period: 20s
+
+  # Kafka topic initialization
   topic-init:
     image: apache/kafka:4.0.0
     depends_on:
@@ -47,6 +65,8 @@ services:
         condition: service_healthy
     entrypoint: ['/opt/kafka/bin/kafka-topics.sh']
     command: ['--bootstrap-server', 'kafka:9092', '--create', '--if-not-exists', '--topic', 'market-trades', '--partitions', '3', '--replication-factor', '1']
+
+  # PostgreSQL database
   postgres:
     image: postgres:16
     restart: unless-stopped
@@ -63,12 +83,16 @@ services:
       timeout: 5s
       retries: 15
       start_period: 10s
+
+  # Synthetic stock market producer
   producer:
     <<: *app
     command: python producer.py
     depends_on:
       topic-init:
         condition: service_completed_successfully
+
+  # Raw event storage consumer
   storage:
     <<: *app
     command: python consumer.py storage
@@ -77,6 +101,8 @@ services:
         condition: service_completed_successfully
       postgres:
         condition: service_healthy
+
+  # Stream processing and anomaly detection consumer
   analytics:
     <<: *app
     command: python consumer.py analytics
@@ -85,6 +111,8 @@ services:
         condition: service_completed_successfully
       postgres:
         condition: service_healthy
+
+  # Live Streamlit dashboard
   dashboard:
     <<: *app
     healthcheck:
@@ -99,6 +127,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+
+# Persistent storage
 volumes:
   kafka_data:
   postgres_data:
