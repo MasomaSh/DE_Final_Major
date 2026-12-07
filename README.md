@@ -1,170 +1,612 @@
+
+
 # MarketPulse: Real-Time Market Streaming and Anomaly Detection
 
-**Public dashboard:** Not deployed yet — replace this line with your actual public URL after deployment.
+**Author:** Masoma Shoayb
 
-## Story and data source
+**Public Dashboard:** [Launch MarketPulse](https://marketpulse-masoma.northcentralus.cloudapp.azure.com)
 
-A market-monitoring analyst needs to see incoming trades, trading activity, and unusual returns without waiting for a batch job. MarketPulse simulates a stream of trades for five equities. The prices are fictional and not live quotes. No API or external dataset is needed.
+**GitHub Repository:** https://github.com/MasomaSh/DE_Final_Major
 
-The generator maintains a price per symbol and applies small Gaussian log-price changes, with occasional larger shocks. Symbols have different arrival weights and volatility levels; trade sizes are lognormally distributed and increase during simulated shocks. It produces one trade approximately every second by default, indefinitely until stopped. The generator starts fresh when the producer restarts, so a restart can cause a discontinuity in simulated prices.
+## 1. Project Overview
 
-### Event contract
+MarketPulse is an end-to-end real-time data engineering pipeline designed to simulate, process, store, and visualize financial market trading events.
 
-| Field | Type | Meaning |
+The motivation behind this project is to demonstrate how financial analysts can monitor trading activity and identify unusual market behavior without waiting for traditional batch processing.
+
+The pipeline continuously generates synthetic stock market events, streams them through Apache Kafka, stores them in PostgreSQL, calculates real-time financial indicators, and displays the results through an automatically refreshing Streamlit dashboard.
+
+The complete pipeline is deployed on Microsoft Azure and operates independently of the local development environment.
+
+All financial data used in this project is synthetic and does not represent actual market prices.
+
+## 2. Project Objectives
+
+- Build a continuously running real-time data pipeline.
+- Implement Kafka producers, topics, partitions, and consumer groups.
+- Store streaming events in a relational database.
+- Perform real-time calculations on incoming events.
+- Implement sequential anomaly detection.
+- Visualize streaming data through a live dashboard.
+- Deploy the complete system to a publicly accessible cloud environment.
+
+## 3. Technology Stack
+
+| Component | Technology |
+|---|---|
+| Data generation | Python |
+| Event streaming | Apache Kafka 4.0 |
+| Kafka client | Confluent Kafka |
+| Database | PostgreSQL 16 |
+| Stream processing | Python |
+| Dashboard | Streamlit |
+| Containerization | Docker |
+| Container orchestration | Docker Compose |
+| Cloud infrastructure | Microsoft Azure |
+| Operating system | Ubuntu 24.04 LTS |
+| Reverse proxy | Caddy |
+| Version control | GitHub |
+| Automated testing | unittest and GitHub Actions configuration |
+
+## 4. Data Source
+
+The project uses a stateful synthetic financial market data generator that continuously produces stock trading events.
+
+Five stock symbols are simulated:
+
+| Symbol | Company | Sector |
 |---|---|---|
-| event_id | UUID string | Unique event identifier |
-| event_time | ISO-8601 UTC timestamp | Time the trade was generated |
-| symbol | string | Stock ticker |
-| sector | string | Industry category |
-| price | float | Simulated trade price in USD |
-| quantity | integer | Shares traded |
-| side | string | Simulated BUY or SELL |
-| exchange | string | Simulated listing exchange |
+| AAPL | Apple | Technology |
+| MSFT | Microsoft | Technology |
+| NVDA | NVIDIA | Technology |
+| JPM | JPMorgan Chase | Financial Services |
+| XOM | ExxonMobil | Energy |
 
-Example (illustrative):
+The generator maintains a separate price history for each stock and simulates:
+
+- Gaussian log-price changes.
+- Different volatility levels across stocks.
+- Weighted stock selection.
+- Lognormally distributed trading quantities.
+- Buy and sell transactions.
+- Occasional large price shocks.
+
+The producer generates approximately one event per second and continues running indefinitely until stopped.
+
+Synthetic data was selected to eliminate external API dependencies, rate limits, authentication requirements, and market operating-hour restrictions.
+
+### Event Schema
+
+Each event contains eight fields.
+
+| Field | Data Type | Description |
+|---|---|---|
+| event_id | UUID | Unique event identifier |
+| event_time | Timestamp | UTC event generation time |
+| symbol | String | Stock ticker |
+| sector | String | Industry category |
+| price | Float | Simulated trading price |
+| quantity | Integer | Number of shares traded |
+| side | String | BUY or SELL |
+| exchange | String | Listing exchange |
+
+Example event:
 
 ```json
-{"event_id":"535ab21d-c6f9-4bc1-a673-2dd94592fc41","event_time":"2026-12-06T18:00:00+00:00","symbol":"NVDA","sector":"Technology","price":130.25,"quantity":180,"side":"BUY","exchange":"NASDAQ"}
+{
+  "event_id": "535ab21d-c6f9-4bc1-a673-2dd94592fc41",
+  "event_time": "2026-12-07T18:00:00+00:00",
+  "symbol": "NVDA",
+  "sector": "Technology",
+  "price": 130.25,
+  "quantity": 180,
+  "side": "BUY",
+  "exchange": "NASDAQ"
+}
 ```
 
-## Architecture
+## 5. System Architecture
 
 ```mermaid
 flowchart TD
-    A[Stateful synthetic market generator] --> B[Python Kafka producer]
-    B --> C[Kafka topic: market-trades]
-    C --> D[Consumer group: market-storage]
-    C --> E[Consumer group: market-analytics]
+    A[Synthetic Market Data Generator] --> B[Python Kafka Producer]
+    B --> C[Apache Kafka: market-trades]
+
+    C --> D[Storage Consumer]
+    C --> E[Analytics Consumer]
+
     D --> F[(PostgreSQL: market_trades)]
     E --> G[(PostgreSQL: market_analytics)]
-    F --> H[Streamlit dashboard]
+
+    F --> H[Streamlit Dashboard]
     G --> H
+
+    H --> I[Caddy Reverse Proxy]
+    I --> J[Public HTTPS Dashboard]
 ```
 
-**Kafka key justification:** The producer uses `symbol` as its message key so trades for the same stock are routed to the same partition, preserving their Kafka order for per-stock sequential metrics (with a fixed partition count).
+The system follows a one-directional streaming architecture.
 
-The topic has three partitions and one replica on a single-node Kafka broker (KRaft). Both groups receive every event independently. The storage consumer inserts the original eight fields plus ingestion time; the analytics consumer writes separate derived records. SQL transactions commit before Kafka offsets are acknowledged. UUID primary keys prevent duplicate database inserts when an event is replayed. The derived table has no foreign key to the raw table because either consumer can finish first. This design targets at-least-once delivery, not distributed exactly-once semantics.
+The producer publishes events to Kafka. Two independent consumers subscribe to the same topic. One consumer stores original events, while the second computes and stores derived financial indicators.
 
-## Required stream processing and optional sequential extension
+Streamlit queries PostgreSQL and refreshes the displayed information automatically. Caddy provides public HTTPS access to the dashboard.
 
-For each symbol, compute the mean of the current price and up to 19 preceding trade prices. Also compute the percentage return from the previous trade. The previous 20 event returns (excluding the current event, and dropping unavailable returns) form a baseline for an online anomaly detector:
+## 6. Apache Kafka
 
-`z = (current return - prior mean return) / prior sample standard deviation`
+### Topic Configuration
 
-An alert is triggered if `abs(z) >= 3` after at least 10 prior returns are available, and only if the standard deviation is nonzero. This is a statistical sequential detector, not a trained ML model; it uses only past observations. The current event's return, rolling mean, baseline statistics, z-score and alert are persisted in `market_analytics`. The consumer reconstructs its rolling history from the database, so it can resume after a consumer restart. The detector is sensitive to volatility changes and earlier shocks; simulated alerts are not proof of real-world fraud or investment opportunities.
+| Setting | Value |
+|---|---|
+| Topic name | market-trades |
+| Number of partitions | 3 |
+| Replication factor | 1 |
+| Broker mode | KRaft |
+| Message key | symbol |
 
-## Run on a Mac or Linux
+### Message Key Justification
 
-Prerequisites: Docker Desktop (Mac) or Docker Engine with Docker Compose v2 (Linux). Git is useful for cloning and publishing. Python is installed inside the application container; local Python is optional for the unit tests.
+The stock symbol is used as the Kafka message key so that events associated with the same stock are routed to the same partition, preserving their Kafka order for sequential calculations.
 
-For the shortest setup, open Docker Desktop and run `bash scripts/start.sh` from this folder. The launcher creates a random local database password if `.env` does not exist, then builds and starts the complete stack. Alternatively, follow these manual steps.
+### Consumer Groups
 
-1. Open a terminal in this repository.
-2. Create your environment file and choose your own password:
+Two independent consumer groups process the same stream:
 
-   ```bash
-   cp .env.example .env
-   ```
+- `market-storage`: Stores original trading events in PostgreSQL.
+- `market-analytics`: Calculates rolling statistics, returns, and anomaly alerts.
 
-   Edit `.env` and replace the password placeholder. Do not commit `.env`. Keep `DASHBOARD_BIND=127.0.0.1` for local use.
+Independent consumer groups allow both consumers to receive all incoming events while maintaining separate Kafka offsets.
 
-3. Start all services with one command:
+Database transactions are committed before Kafka offsets are acknowledged. UUID primary keys prevent duplicate database inserts when an event is replayed.
 
-   ```bash
-   docker compose up --build -d
-   ```
+The system therefore targets at-least-once delivery rather than distributed exactly-once processing.
 
-4. Inspect service health and follow logs:
+## 7. PostgreSQL Database
 
-   ```bash
-   docker compose ps -a
-   docker compose logs -f producer storage analytics
-   ```
+The database contains two main tables.
 
-   Topic initialization is a one-shot service and should exit with code 0. The other six services should continue running. Press Ctrl+C to stop following logs; containers keep running in the background.
+### market_trades
 
-5. Open http://localhost:8501 in your browser. The Streamlit fragment refreshes every two seconds while the browser session is active. Allow each symbol time to accumulate a baseline before inspecting anomaly scores.
+Stores the original trading events, including all eight event fields and the database ingestion timestamp.
 
-To start only the producer again after stopping it: `docker compose up -d producer`.
+This table supports trading activity analysis, historical price visualization, volume calculations, and ingestion latency measurements.
 
-## Demonstrate and verify
+### market_analytics
 
-The automated verification script samples the actual PostgreSQL counts and Streamlit health endpoint throughout a five-minute interval. It fails if a service becomes stale, the raw and derived event values disagree, or event counts stop growing. Run it after the stack starts:
+Stores derived results calculated by the analytics consumer, including:
+
+- Stock symbol and event timestamp.
+- Current trading price.
+- Kafka partition and offset.
+- Percentage price return.
+- Rolling average price.
+- Historical mean return.
+- Historical return standard deviation.
+- Number of baseline observations.
+- Anomaly Z-score.
+- Anomaly indicator.
+- Processing timestamp.
+
+The two tables are populated independently by their respective Kafka consumers.
+
+## 8. Real-Time Stream Processing
+
+The analytics consumer maintains sequential trading information for each stock.
+
+### Percentage Return
+
+The percentage return measures the price change relative to the previous trade for the same stock.
+
+```
+Return = ((Current Price - Previous Price) / Previous Price) * 100
+```
+
+### Rolling Average
+
+The rolling average uses the current trade price and up to 19 preceding trade prices.
+
+This indicator provides a smoothed representation of recent price movements and allows current prices to be compared with historical behavior.
+
+The calculated indicators are persisted in the market_analytics table rather than being calculated exclusively within the dashboard.
+
+## 9. Additional Functionality: Sequential Anomaly Detection
+
+The project implements an online statistical anomaly detection method using sequential stock returns.
+
+For each incoming event, the analytics consumer compares its percentage return against the previous 20 available returns for the same stock.
+
+The Z-score is calculated as:
+
+```
+Z-score = (Current Return - Historical Mean Return)
+          / Historical Standard Deviation
+```
+
+An event is flagged as anomalous when:
+
+```
+abs(Z-score) >= 3
+```
+
+At least 10 prior returns are required before anomaly detection becomes active. The historical standard deviation must also be nonzero.
+
+The current return is excluded from its own historical baseline, preventing information leakage.
+
+The consumer reconstructs its rolling history from PostgreSQL after restarting.
+
+This approach demonstrates sequential modeling through a statistical detector rather than a separately trained machine learning model.
+
+The detector is sensitive to changes in volatility and simulated price shocks. An anomaly flag indicates an unusual return relative to recent observations, not necessarily fraud or a profitable trading opportunity.
+
+## 10. Streamlit Dashboard
+
+The dashboard queries PostgreSQL and automatically refreshes every two seconds while a browser session is active.
+
+It provides five summary metrics and multiple live visualizations, including:
+
+- Relative stock price movements.
+- Trading volume by stock and transaction side.
+- Trading activity per minute by sector.
+- Current prices compared with rolling averages.
+- Sequential anomaly Z-scores.
+- Recent anomaly alerts.
+
+The dashboard allows users to monitor both original trading activity and derived stream-processing results.
+
+The summary counts are cumulative, while charts focus on the latest five minutes of streaming activity.
+
+**Live Dashboard:**
+
+https://marketpulse-masoma.northcentralus.cloudapp.azure.com
+
+## 11. Repository Structure
+
+```
+DE_Final_Major/
+├── generator.py
+├── producer.py
+├── consumer.py
+├── metrics.py
+├── dashboard.py
+├── Dockerfile
+├── docker-compose.yml
+├── compose.public.yml
+├── requirements.txt
+├── README.md
+├── .env.example
+├── .gitignore
+├── .dockerignore
+├── .streamlit/
+│   └── config.toml
+├── sql/
+│   └── schema.sql
+├── scripts/
+│   ├── start.sh
+│   └── verify.py
+├── deploy/
+│   └── Caddyfile
+├── tests/
+│   ├── test_core.py
+│   └── test_stream_simulation.py
+└── .github/
+    └── workflows/
+        └── pipeline.yml
+```
+
+## 12. Local Setup Instructions
+
+### Prerequisites
+
+- Docker Desktop or Docker Engine.
+- Docker Compose v2.
+- Git.
+- Python 3 for the startup script and optional local tests.
+
+### Clone the Repository
 
 ```bash
-docker compose exec -T dashboard python scripts/verify.py --seconds 300 | tee demo-results.txt
+git clone https://github.com/MasomaSh/DE_Final_Major.git
+cd DE_Final_Major
 ```
 
-This checks the server health endpoint, not rendered charts; also open the dashboard and observe its two-second refresh and changing graphs in your browser. GitHub Actions runs a 30-second Docker integration check on pushes and pull requests; trigger **MarketPulse checks** manually in the Actions tab with `full_demo` enabled for the five-minute check. The workflow has not yet been executed on GitHub.
+### Start the Pipeline
 
-Run these commands while the producer and both consumers are active. Repeat the SQL counts after at least five minutes; they should grow by approximately 300 events at the default rate, assuming the pipeline was healthy throughout. Record your actual counts and observed delay rather than assuming them.
+Ensure Docker is running, then execute:
 
 ```bash
-docker compose exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --describe --topic market-trades
-
-docker compose exec kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server kafka:9092 --describe --all-groups
-
-docker compose exec postgres psql -U marketpulse -d marketpulse -c 'SELECT (SELECT count(*) FROM market_trades) AS raw_events, (SELECT count(*) FROM market_analytics) AS derived_events, (SELECT count(*) FROM market_analytics WHERE is_anomaly) AS alerts;'
-
-docker compose exec postgres psql -U marketpulse -d marketpulse -c 'SELECT symbol, event_time, price, rolling_avg_price, z_score, is_anomaly FROM market_analytics ORDER BY event_time DESC LIMIT 10;'
+bash scripts/start.sh
 ```
 
-Check end-to-end latency from source time to insertion:
+The startup script automatically generates a secure database password if an environment file does not already exist, builds the application images, and starts the pipeline.
+
+Alternatively, create an environment file manually:
 
 ```bash
-docker compose exec postgres psql -U marketpulse -d marketpulse -c "SELECT round(avg(extract(epoch FROM (ingested_at-event_time))),2) AS avg_seconds, round(max(extract(epoch FROM (ingested_at-event_time))),2) AS max_seconds FROM market_trades WHERE event_time > now()-interval '5 minutes';"
+cp .env.example .env
 ```
 
-The dashboard includes five summary numbers, relative price movement, share volume by symbol/side, trade counts per minute by sector, price vs rolling average, anomaly z-scores, and a recent alerts table. The counts are cumulative; charts use the latest five minutes. For the optional extension, document whether the alerts correspond to unusually large observed returns and discuss limitations. The bonus is subject to instructor evaluation.
+Replace the password placeholder with a secure password and run:
 
-### Tests
+```bash
+docker compose up --build -d
+```
 
-Five pure-Python unit tests validate the eight-field event contract, unique IDs, positive price and quantity, timestamp timezone, first-event behavior, anomaly detection, baseline warmup and zero variance. One test also simulates 3,000 consecutive events with per-symbol histories, checking that all five symbols are processed and that the detector flags unusual returns.
+The Docker Compose configuration includes an initialization service that sets Kafka storage directory ownership before the broker starts.
+
+This addresses the storage permission issue encountered during initial deployment. The new initialization service should be verified on fresh volumes.
+
+### Verify Running Services
+
+```bash
+docker compose ps -a
+```
+
+The Kafka permissions and topic initialization services are one-time services and should exit successfully with code 0.
+
+Kafka, PostgreSQL, the producer, both consumers, and Streamlit should remain running.
+
+### View Logs
+
+```bash
+docker compose logs --tail=20 producer
+docker compose logs --tail=20 storage analytics
+```
+
+### Open the Local Dashboard
+
+http://localhost:8501
+
+### Stop the Pipeline
+
+```bash
+docker compose down
+```
+
+This stops the local containers while retaining persistent database and Kafka volumes.
+
+## 13. Testing and Verification
+
+### Unit Testing
+
+The project includes five pure-Python unit tests covering:
+
+- Event schema validation.
+- Unique event identifiers.
+- Positive trading prices and quantities.
+- Timestamp validation.
+- Rolling statistical calculations.
+- Anomaly detection.
+- Historical baseline warm-up behavior.
+- Sequential simulation of 3,000 events.
+
+Run the tests using:
 
 ```bash
 python3 -m unittest discover -s tests -v
-# Or, after building the containers:
-docker compose exec dashboard python -m unittest discover -s tests -v
 ```
 
-## Deploy publicly (not yet performed)
+### Continuous Streaming Verification
 
-The local URL is not a valid public submission URL. A simple deployment is a Linux cloud VM running the same Compose stack, with Docker installed, enough memory for Kafka and PostgreSQL (start with at least 4 GB RAM), and a public HTTPS endpoint for Streamlit. Cloud hosting may cost money. Deploy the entire stack so event generation continues even when your laptop is off.
+The automated verification script checks database growth, event consistency, and dashboard server health throughout a five-minute interval.
 
-- Push the project to a new GitHub repository. Verify `.env` is ignored with `git check-ignore .env` before committing.
-- Clone the repository on the cloud VM, make the `.env` file, and set your chosen password.
-- Keep the dashboard bound to `127.0.0.1`. The included optional Caddy reverse proxy provides public HTTPS. Point a real DNS hostname that you control at the VM, allow inbound TCP ports 80/443 (plus restricted SSH for administration), and add `PUBLIC_DOMAIN=your-real-hostname` to `.env`. Do not expose Kafka or PostgreSQL publicly.
-- On the VM run:
+```bash
+docker compose exec -T dashboard python scripts/verify.py --seconds 300
+```
 
-  ```bash
-  docker compose -f docker-compose.yml -f compose.public.yml up --build -d
-  ```
+The five-minute verification was completed during cloud deployment.
 
-  Caddy obtains a certificate for the configured hostname once DNS and firewall settings are correct. Visit `https://YOUR_REAL_HOSTNAME` in an incognito browser and verify that fresh rows arrive for at least five minutes. This is a placeholder, not a deployed URL. Hosting and DNS may cost money.
-- Replace the placeholder public dashboard URL at the top of this README and push your final change. Submit the repository link and public dashboard URL.
+Rendered dashboard charts and their automatic refresh should also be checked directly in a browser.
 
-Streamlit Community Cloud is another option for the dashboard only. It needs a reachable hosted PostgreSQL database and separately running Kafka/producer/consumers, plus appropriately configured database credentials through secrets. The supplied Compose dashboard uses PostgreSQL connection environment variables; adapt that configuration for a separate cloud dashboard if choosing this option.
+### Verify Kafka Consumer Groups
 
-## Outcome (fill after running the end-to-end demo)
+```bash
+docker compose exec kafka \
+  /opt/kafka/bin/kafka-consumer-groups.sh \
+  --bootstrap-server kafka:9092 \
+  --describe --all-groups
+```
 
-The event contract and statistical detector are implemented and all five pure-Python unit tests passed, including the 3,000-event sequential simulation. Python syntax, YAML parsing, and launcher shell syntax checks passed. Docker is unavailable in the build environment, so actual Kafka/PostgreSQL/Streamlit integration testing, GitHub Actions execution, and public deployment remain unverified. Record your own actual results below after running it:
+### Verify Database Records
 
-| Measurement | Observed result |
+```bash
+docker compose exec postgres \
+  psql -U marketpulse -d marketpulse \
+  -c 'SELECT COUNT(*) FROM market_trades;'
+```
+
+```bash
+docker compose exec postgres \
+  psql -U marketpulse -d marketpulse \
+  -c 'SELECT COUNT(*) FROM market_analytics;'
+```
+
+## 14. Cloud Deployment
+
+The entire pipeline is deployed on a Microsoft Azure virtual machine.
+
+### Infrastructure
+
+| Resource | Configuration |
 |---|---|
-| Start/end time of five-minute demo | Pending |
-| Raw rows at start/end | Pending |
-| Derived rows at start/end | Pending |
-| Average/max ingestion latency | Pending |
-| Number of anomaly alerts | Pending |
-| Public dashboard browser check | Pending |
+| Cloud platform | Microsoft Azure |
+| Subscription | Azure for Students |
+| Region | North Central US |
+| Virtual machine | Standard B2as_v2 |
+| CPU | 2 vCPUs |
+| RAM | 8 GB |
+| Operating system | Ubuntu 24.04 LTS |
+| OS disk | Standard SSD |
+| Container runtime | Docker Engine |
+| Reverse proxy | Caddy |
+| Public protocol | HTTPS |
 
-## Stop or reset
+### Deployment Architecture
 
-`docker compose down` stops services while retaining database and Kafka named volumes. `docker compose down -v` also deletes all Kafka and PostgreSQL data; only use it when you deliberately want a clean reset. Preserve both volumes together to keep database history and Kafka offsets consistent.
+```mermaid
+flowchart TD
+    A[GitHub Repository] --> B
+
+    subgraph B[Microsoft Azure Virtual Machine]
+        C[Docker Compose]
+        C --> D[Kafka]
+        C --> E[Producer]
+        C --> F[Storage Consumer]
+        C --> G[Analytics Consumer]
+        C --> H[PostgreSQL]
+        C --> I[Streamlit]
+        I --> J[Caddy]
+    end
+
+    J --> K[Public HTTPS Dashboard]
+```
+
+The cloud deployment runs all pipeline components on the same virtual machine using Docker Compose.
+
+The application continues processing events independently of the local computer.
+
+### Public Deployment Instructions
+
+After cloning the repository on a Linux server with Docker installed:
+
+1. Create a secure `.env` file.
+2. Configure the database password.
+3. Configure a public DNS hostname.
+4. Add the hostname to `.env`:
+
+```text
+PUBLIC_DOMAIN=your-public-hostname
+```
+
+5. Keep Streamlit bound to localhost.
+6. Configure inbound HTTP and HTTPS access.
+7. Start the full pipeline and reverse proxy:
+
+```bash
+docker compose -f docker-compose.yml \
+  -f compose.public.yml up --build -d
+```
+
+Caddy automatically obtains and manages the HTTPS certificate when DNS and networking are configured correctly.
+
+PostgreSQL and Kafka remain on the internal container network and are not exposed publicly.
+
+## 15. Results and Performance
+
+The pipeline was successfully executed in both the local development environment and Microsoft Azure.
+
+The following measurements were collected on December 7, 2026.
+
+### Local Verification Results
+
+| Metric | Observed Result |
+|---|---:|
+| Raw events stored | 473 |
+| Derived events stored | 473 |
+| Anomalies detected | 11 |
+
+### Azure Verification Results
+
+| Metric | Observed Result |
+|---|---:|
+| Raw events stored | 1,418 |
+| Derived events stored | 1,418 |
+| Difference between table counts | 0 |
+| Anomalies detected | 40 |
+| Anomaly percentage | 2.82% |
+| Average recent ingestion latency | 0.00 seconds (rounded) |
+| Maximum recent ingestion latency | 0.01 seconds (rounded) |
+| Consumer lag on active partitions | 0 |
+| Dashboard refresh interval | 2 seconds |
+| Continuous streaming verification | Completed |
+| HTTPS response | HTTP/2 200 OK |
+
+Ingestion latency was measured over the preceding five-minute window.
+
+The average latency rounded to 0.00 seconds at the reported precision; this does not imply that processing was instantaneous.
+
+### Consumer Group Performance
+
+| Consumer Group | Partition | Current Offset | Log End Offset | Lag |
+|---|---:|---:|---:|---:|
+| market-analytics | 0 | 822 | 822 | 0 |
+| market-analytics | 1 | 636 | 636 | 0 |
+| market-analytics | 2 | Not committed | 0 | N/A |
+| market-storage | 0 | 822 | 822 | 0 |
+| market-storage | 1 | 636 | 636 | 0 |
+| market-storage | 2 | Not committed | 0 | N/A |
+
+Both consumer groups were fully caught up on active partitions at the time of inspection.
+
+Partition 2 had not received events because of the current distribution of stock symbol keys. Kafka still maintained three configured partitions.
+
+The database counts and Kafka offsets were collected at different times while the producer continued running.
+
+### Anomaly Detection Results
+
+The sequential statistical detector identified 40 anomalous events among 1,418 processed trading events.
+
+This represents approximately 2.82% of the observed cloud dataset at the time of measurement.
+
+These results demonstrate that the analytics consumer is continuously calculating and storing sequential anomaly indicators.
+
+The anomaly percentage is descriptive and does not represent validated model accuracy.
+
+## 16. Challenges and Solutions
+
+### Docker Storage Limitations
+
+The initial local Docker build encountered an input/output error while available disk space was low.
+
+Disk space was reclaimed and application images were rebuilt without reusing potentially corrupted cached layers.
+
+### Kafka Storage Permissions
+
+Kafka initially failed to write to its persistent storage directory because of incorrect directory ownership.
+
+The issue was resolved by assigning directory ownership to Kafka's application user.
+
+A dedicated Kafka permissions initialization service was subsequently added to Docker Compose to automate this step for future deployments.
+
+### Azure Subscription Restrictions
+
+The Azure for Students subscription restricted deployments to specific regions.
+
+The permitted regions were identified through Azure Policy, and North Central US was selected.
+
+### Public Dashboard Access
+
+The dashboard initially ran only on localhost.
+
+An Azure public DNS hostname, inbound HTTP and HTTPS rules, and a Caddy reverse proxy were configured to provide public HTTPS access.
+
+## 17. Limitations and Future Improvements
+
+- The market data is synthetic rather than actual exchange data.
+- The system uses a single Kafka broker without replication.
+- The current stock keys do not distribute evenly across all Kafka partitions.
+- The statistical anomaly detector is sensitive to volatility changes.
+- Anomaly detection accuracy has not been evaluated against labeled anomalies.
+- Producer restarts may introduce discontinuities in simulated stock prices.
+- The cloud infrastructure depends on available Azure subscription credits.
+- The newly automated Kafka permissions initialization requires a fresh-volume integration test.
+
+Future improvements could include real financial market feeds, distributed Kafka brokers, Apache Flink windowed processing, advanced sequential models, improved monitoring, automated deployment, and database retention policies.
+
+## 18. Conclusion
+
+MarketPulse demonstrates the design and implementation of a complete real-time data engineering pipeline.
+
+The project integrates continuous event generation, Apache Kafka, independent consumer groups, persistent PostgreSQL storage, sequential stream processing, anomaly detection, and live Streamlit visualization.
+
+Deployment on Microsoft Azure makes the dashboard available through a public HTTPS endpoint while the underlying pipeline continues operating independently of the local computer.
+
+The observed database counts, consumer offsets, ingestion latency, and anomaly detection results demonstrate successful end-to-end streaming and processing.
 
 ## References
 
-- [Class Kafka session](https://androidilicious.github.io/kafka-session/)
-- [Apache Kafka quickstart](https://kafka.apache.org/quickstart/)
-- [Apache Kafka Docker configuration example](https://github.com/apache/kafka/blob/4.0.0/docker/examples/docker-compose-files/single-node/plaintext/docker-compose.yml)
-- [Streamlit fragments and automatic refresh](https://docs.streamlit.io/develop/api-reference/execution-flow/st.fragment)
+- Class Kafka Session: https://androidilicious.github.io/kafka-session/
+- Apache Kafka: https://kafka.apache.org/
+- PostgreSQL: https://www.postgresql.org/docs/
+- Streamlit: https://docs.streamlit.io/
+- Docker: https://docs.docker.com/
+- Microsoft Azure: https://learn.microsoft.com/en-us/azure/
+- Caddy: https://caddyserver.com/docs/
