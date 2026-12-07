@@ -1,0 +1,38 @@
+name: MarketPulse checks
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      full_demo:
+        description: Run the five-minute streaming verification
+        type: boolean
+        default: true
+permissions:
+  contents: read
+jobs:
+  pipeline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s tests -v
+      - name: Create temporary credentials
+        run: |
+          umask 077
+          printf 'POSTGRES_PASSWORD=%s\n' "$(openssl rand -hex 24)" > .env
+      - run: docker compose config --quiet
+      - run: docker compose up --build -d
+      - name: Verify live services and data growth
+        env:
+          VERIFY_SECONDS: ${{ github.event_name == 'workflow_dispatch' && inputs.full_demo && '300' || '30' }}
+        run: docker compose exec -T dashboard python scripts/verify.py --seconds "$VERIFY_SECONDS"
+      - name: Inspect logs on failure
+        if: failure()
+        run: docker compose logs --tail=100
+      - name: Clean up
+        if: always()
+        run: docker compose down -v
